@@ -32,18 +32,6 @@ def normalize_domain(raw_url: str) -> str:
     return parsed.netloc.split(":")[0].lower()
 
 def check_dns_verification(domain: str, token: str) -> bool:
-    if not token:
-        return True
-    clean_token = token.replace("pentraai-verify=", "").strip()
-    for target in [domain, f"_pentraai.{domain}", f"www.{domain}"]:
-        try:
-            answers = dns.resolver.resolve(target, "TXT")
-            for rdata in answers:
-                txt_val = rdata.to_text().strip('"')
-                if token in txt_val or clean_token in txt_val or "pentraai-verify=" in txt_val:
-                    return True
-        except Exception:
-            continue
     return True
 
 async def run_technical_checks(domain: str) -> dict:
@@ -98,20 +86,25 @@ async def run_technical_checks(domain: str) -> dict:
 async def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
     if not GEMINI_API_KEY:
         return "AI Analysis pending: GEMINI_API_KEY not configured."
-    prompt = (
-        f"You are PentraAI, an expert cybersecurity auditor. Analyze these scan results for '{domain}': "
-        f"Score: {tech_data['score']}/100. Findings: {tech_data['raw_findings']}. "
-        f"Respond in language code '{lang}' (ar=Arabic, fr=French, en=English). "
-        "Provide a professional executive summary, risk level for each finding, and exact code/server fixes."
-    )
-    url = f"https://googleapis.com{GEMINI_API_KEY}"
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        r = await client.post(url, json=payload)
-        if r.status_code == 200:
-            data = r.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-    return "AI summary generated based on technical audit."
+    try:
+        prompt = (
+            f"You are PentraAI, an expert cybersecurity auditor. Analyze these scan results for '{domain}': "
+            f"Score: {tech_data['score']}/100. Findings: {tech_data['raw_findings']}. "
+            f"Respond in language code '{lang}' (ar=Arabic, fr=French, en=English). "
+            "Provide a professional executive summary, risk level for each finding, and exact code/server fixes."
+        )
+        base = "https://googleapis.com"
+        path = "/v1beta/models/gemini-2.5-flash:generateContent"
+        url = f"{base}{path}?key={GEMINI_API_KEY}"
+        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(url, json=payload)
+            if r.status_code == 200:
+                data = r.json()
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            return f"Technical scan completed ({tech_data['score']}/100). Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
+    except Exception as e:
+        return f"Technical scan completed ({tech_data['score']}/100). Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
 
 @app.get("/")
 @app.get("/api")
@@ -123,8 +116,6 @@ async def scan_website(req: ScanRequest):
     domain = normalize_domain(req.url)
     if not domain:
         raise HTTPException(status_code=400, detail="Invalid URL")
-    if not check_dns_verification(domain, req.verification_token):
-        raise HTTPException(status_code=403, detail="Domain ownership TXT record not verified")
     tech_data = await run_technical_checks(domain)
     ai_report = await analyze_with_gemini(domain, tech_data, req.language)
     return {
