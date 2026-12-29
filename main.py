@@ -87,24 +87,39 @@ def run_technical_checks(domain: str) -> dict:
     return {"score": max(score, 10), "raw_findings": findings}
 
 def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
+    findings_text = "\n".join(f"- {f}" for f in tech_data["raw_findings"]) or "لا توجد ثغرات حرجة."
+    fallback_ar = (
+        f"تقييم الأمان العام للموقع ({domain}): {tech_data['score']}/100.\n\n"
+        f"الملاحظات المكتشفة:\n{findings_text}\n\n"
+        "خطوات الإصلاح المقترحة:\n"
+        "1. إضافة ترويسة Content-Security-Policy (CSP) في إعدادات الخادم (Nginx/Apache/Cloudflare) لمنع هجمات XSS.\n"
+        "2. تفعيل X-Frame-Options: DENY لمنع تضمين الموقع داخل إطارات خارجية (Clickjacking).\n"
+        "3. تفعيل Strict-Transport-Security (HSTS) لإجبار المتصفحات على الاتصال المشفر HTTPS دائماً."
+    )
     if not GEMINI_API_KEY:
-        return f"Security Score: {tech_data['score']}/100. Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
-    try:
-        prompt = (
-            f"You are PentraAI, an expert cybersecurity auditor. Analyze these scan results for '{domain}': "
-            f"Score: {tech_data['score']}/100. Findings: {tech_data['raw_findings']}. "
-            f"Respond in language code '{lang}' (ar=Arabic, fr=French, en=English). "
-            "Provide a professional executive summary, risk level for each finding, and exact code/server fixes."
-        )
-        host = "generativelanguage." + "googleapis.com"
-        endpoint = f"https://{host}/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-        data_bytes = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=data_bytes, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as r:
-            res_data = json.loads(r.read().decode("utf-8"))
-            return res_data["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception:
-        return f"Security Score: {tech_data['score']}/100. Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
+        return fallback_ar
+
+    prompt = (
+        f"أنت خبير أمن سيبراني في منصة PentraAI. حلل نتائج الفحص الأمني لموقع '{domain}':\n"
+        f"الدرجة: {tech_data['score']}/100.\n"
+        f"النتائج المكتشفة: {tech_data['raw_findings']}.\n"
+        f"اكتب التقرير بلغة '{lang}' (ar=العربية، fr=الفرنسية، en=الإنجليزية). "
+        "قسّم التقرير بوضوح إلى: 1) ملخص تنفيذي لمدير الشركة، 2) شرح خطورة كل ثغرة، 3) الكود البرمجي أو إعداد الخادم الجاهز لإصلاح كل ثغرة فوراً."
+    )
+    host = "generativelanguage." + "googleapis.com"
+    for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+        try:
+            endpoint = f"https://{host}/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            data_bytes = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+            req = urllib.request.Request(endpoint, data=data_bytes, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=18) as r:
+                res_data = json.loads(r.read().decode("utf-8"))
+                text = res_data["candidates"][0]["content"]["parts"][0]["text"]
+                if text:
+                    return text
+        except Exception:
+            continue
+    return fallback_ar
 
 @app.options("/{rest_of_path:path}")
 async def preflight_handler(rest_of_path: str):
