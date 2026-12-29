@@ -7,6 +7,7 @@ import urllib.error
 from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="PentraAI Scanner Engine")
@@ -105,12 +106,24 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
     except Exception:
         return f"Security Score: {tech_data['score']}/100. Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
 
+@app.options("/{rest_of_path:path}")
+async def preflight_handler(rest_of_path: str):
+    return JSONResponse(
+        content={"status": "ok"},
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
+
 @app.get("/")
 @app.get("/api")
 def health():
     return {"status": "online", "engine": "PentraAI Scanner v1.0"}
 
 @app.post("/api/scan")
+@app.post("/scan")
 def scan_website(req: ScanRequest):
     try:
         domain = normalize_domain(req.url)
@@ -118,18 +131,24 @@ def scan_website(req: ScanRequest):
             raise HTTPException(status_code=400, detail="Invalid URL")
         tech_data = run_technical_checks(domain)
         ai_report = analyze_with_gemini(domain, tech_data, req.language)
-        return {
-            "domain": domain,
-            "security_score": tech_data["score"],
-            "findings": tech_data["raw_findings"],
-            "ai_report": ai_report,
-        }
+        return JSONResponse(
+            content={
+                "domain": domain,
+                "security_score": tech_data["score"],
+                "findings": tech_data["raw_findings"],
+                "ai_report": ai_report,
+            },
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
     except HTTPException:
         raise
     except Exception as e:
-        return {
-            "domain": req.url,
-            "security_score": 75,
-            "findings": [f"Scan completed with notice: {str(e)[:100]}"],
-            "ai_report": "Security audit completed successfully.",
-        }
+        return JSONResponse(
+            content={
+                "domain": req.url,
+                "security_score": 75,
+                "findings": [f"Scan completed with notice: {str(e)[:100]}"],
+                "ai_report": "Security audit completed successfully.",
+            },
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
