@@ -5,7 +5,8 @@ import socket
 import urllib.request
 import urllib.error
 from urllib.parse import urlparse
-from fastapi import FastAPI, HTTPException
+import dns.resolver
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -21,17 +22,47 @@ app.add_middleware(
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
+
 class ScanRequest(BaseModel):
     url: str
     verification_token: str = ""
     language: str = "ar"
+
 
 def normalize_domain(raw_url: str) -> str:
     raw_url = raw_url.strip()
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "https://" + raw_url
     parsed = urlparse(raw_url)
-    return parsed.netloc.split(":")[0].lower()
+    host = parsed.netloc.split(":")[0].lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def verify_domain_ownership(domain: str, token: str) -> bool:
+    if not token or len(token.strip()) < 8:
+        return False
+    clean_token = token.strip().strip('"')
+    raw_value = clean_token.replace("pentraai-verify=", "").strip()
+    if len(raw_value) < 6:
+        return False
+
+    resolver = dns.resolver.Resolver()
+    resolver.timeout = 4.0
+    resolver.lifetime = 6.0
+
+    for target in [f"_pentraai.{domain}", domain, f"www.{domain}"]:
+        try:
+            answers = resolver.resolve(target, "TXT")
+            for rdata in answers:
+                txt_val = rdata.to_text().strip('"')
+                if clean_token in txt_val or raw_value in txt_val:
+                    return True
+        except Exception:
+            continue
+    return False
+
 
 def run_technical_checks(domain: str) -> dict:
     findings = []
@@ -86,6 +117,7 @@ def run_technical_checks(domain: str) -> dict:
 
     return {"score": max(score, 10), "raw_findings": findings}
 
+
 def get_fallback_report(domain: str, tech_data: dict, lang: str) -> str:
     lang_code = (lang or "ar").lower()[:2]
     findings_text = "\n".join(f"- {f}" for f in tech_data["raw_findings"]) or "None"
@@ -117,6 +149,7 @@ def get_fallback_report(domain: str, tech_data: dict, lang: str) -> str:
         "3. تفعيل Strict-Transport-Security (HSTS) لإجبار المتصفحات على الاتصال المشفر HTTPS دائماً."
     )
 
+
 def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
     fallback_text = get_fallback_report(domain, tech_data, lang)
     if not GEMINI_API_KEY:
@@ -134,7 +167,12 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
         try:
             endpoint = f"https://{host}/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
             data_bytes = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-            req = urllib.request.Request(endpoint, data=data_bytes, headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(
+                endpoint,
+                data=data_bytes,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             with urllib.request.urlopen(req, timeout=18) as r:
                 res_data = json.loads(r.read().decode("utf-8"))
                 text = res_data["candidates"][0]["content"]["parts"][0]["text"]
@@ -143,6 +181,7 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
         except Exception:
             continue
     return fallback_text
+
 
 @app.options("/{rest_of_path:path}")
 async def preflight_handler(rest_of_path: str):
@@ -155,18 +194,32 @@ async def preflight_handler(rest_of_path: str):
         },
     )
 
+
 @app.get("/")
 @app.get("/api")
 def health():
-    return {"status": "online", "engine": "PentraAI Scanner v1.0"}
+    return {"status": "online", "engine": "PentraAI Scanner v1.0", "dns_lock": "enforced"}
+
 
 @app.post("/api/scan")
 @app.post("/scan")
 def scan_website(req: ScanRequest):
+    domain = normalize_domain(req.url)
+    if not domain:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Invalid domain URL"},
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
+    if not verify_domain_ownership(domain, req.verification_token):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": f"Domain ownership TXT record not verified. Add the TXT record under _pentraai.{domain}"},
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
     try:
-        domain = normalize_domain(req.url)
-        if not domain:
-            raise HTTPException(status_code=400, detail="Invalid URL")
         tech_data = run_technical_checks(domain)
         ai_report = analyze_with_gemini(domain, tech_data, req.language)
         return JSONResponse(
@@ -178,15 +231,13 @@ def scan_website(req: ScanRequest):
             },
             headers={"Access-Control-Allow-Origin": "*"},
         )
-    except HTTPException:
-        raise
     except Exception as e:
         return JSONResponse(
             content={
-                "domain": req.url,
+                "domain": domain,
                 "security_score": 75,
                 "findings": [f"Scan completed with notice: {str(e)[:100]}"],
-                "ai_report": "Security audit completed successfully.",
+                "ai_report": get_fallback_report(domain, {"score": 75, "raw_findings": []}, req.language),
             },
             headers={"Access-Control-Allow-Origin": "*"},
         )
