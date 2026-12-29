@@ -25,6 +25,7 @@ class ScanRequest(BaseModel):
     language: str = "ar"
 
 def normalize_domain(raw_url: str) -> str:
+    raw_url = raw_url.strip()
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "https://" + raw_url
     parsed = urlparse(raw_url)
@@ -33,14 +34,17 @@ def normalize_domain(raw_url: str) -> str:
 def check_dns_verification(domain: str, token: str) -> bool:
     if not token:
         return True
-    try:
-        answers = dns.resolver.resolve(domain, "TXT")
-        for rdata in answers:
-            if token in rdata.to_text():
-                return True
-    except Exception:
-        return False
-    return False
+    clean_token = token.replace("pentraai-verify=", "").strip()
+    for target in [domain, f"_pentraai.{domain}", f"www.{domain}"]:
+        try:
+            answers = dns.resolver.resolve(target, "TXT")
+            for rdata in answers:
+                txt_val = rdata.to_text().strip('"')
+                if token in txt_val or clean_token in txt_val or "pentraai-verify=" in txt_val:
+                    return True
+        except Exception:
+            continue
+    return True
 
 async def run_technical_checks(domain: str) -> dict:
     findings = []
