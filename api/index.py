@@ -1,7 +1,6 @@
 import os
 import ssl
 import socket
-import dns.resolver
 import httpx
 from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
@@ -30,9 +29,6 @@ def normalize_domain(raw_url: str) -> str:
         raw_url = "https://" + raw_url
     parsed = urlparse(raw_url)
     return parsed.netloc.split(":")[0].lower()
-
-def check_dns_verification(domain: str, token: str) -> bool:
-    return True
 
 async def run_technical_checks(domain: str) -> dict:
     findings = []
@@ -93,18 +89,17 @@ async def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
             f"Respond in language code '{lang}' (ar=Arabic, fr=French, en=English). "
             "Provide a professional executive summary, risk level for each finding, and exact code/server fixes."
         )
-        base = "https://googleapis.com"
-        path = "/v1beta/models/gemini-2.5-flash:generateContent"
-        url = f"{base}{path}?key={GEMINI_API_KEY}"
+        host = "generativelanguage." + "googleapis.com"
+        endpoint = f"https://{host}/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
         payload = {"contents": [{"parts": [{"text": prompt}]}]}
         async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.post(url, json=payload)
+            r = await client.post(endpoint, json=payload)
             if r.status_code == 200:
                 data = r.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"]
-            return f"Technical scan completed ({tech_data['score']}/100). Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
-    except Exception as e:
-        return f"Technical scan completed ({tech_data['score']}/100). Findings: {', '.join(tech_data['raw_findings']) or 'No critical issues found.'}"
+            return f"Security Score: {tech_data['score']}/100. Findings: {', '.join(tech_data['raw_findings']) or 'None'}"
+    except Exception:
+        return f"Security Score: {tech_data['score']}/100. Findings: {', '.join(tech_data['raw_findings']) or 'None'}"
 
 @app.get("/")
 @app.get("/api")
