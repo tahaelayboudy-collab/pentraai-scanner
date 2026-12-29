@@ -86,9 +86,29 @@ def run_technical_checks(domain: str) -> dict:
 
     return {"score": max(score, 10), "raw_findings": findings}
 
-def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
-    findings_text = "\n".join(f"- {f}" for f in tech_data["raw_findings"]) or "لا توجد ثغرات حرجة."
-    fallback_ar = (
+def get_fallback_report(domain: str, tech_data: dict, lang: str) -> str:
+    lang_code = (lang or "ar").lower()[:2]
+    findings_text = "\n".join(f"- {f}" for f in tech_data["raw_findings"]) or "None"
+
+    if lang_code == "fr":
+        return (
+            f"Score de sécurité global pour ({domain}) : {tech_data['score']}/100.\n\n"
+            f"Observations détectées :\n{findings_text}\n\n"
+            "Recommandations de correction :\n"
+            "1. Ajouter l'en-tête Content-Security-Policy (CSP) sur votre serveur (Nginx/Apache/Cloudflare) pour bloquer les attaques XSS.\n"
+            "2. Activer X-Frame-Options: DENY pour empêcher l'intégration dans une iframe (Clickjacking).\n"
+            "3. Activer Strict-Transport-Security (HSTS) pour forcer les connexions chiffrées HTTPS."
+        )
+    if lang_code == "en":
+        return (
+            f"Overall Security Score for ({domain}): {tech_data['score']}/100.\n\n"
+            f"Detected Findings:\n{findings_text}\n\n"
+            "Recommended Fixes:\n"
+            "1. Add the Content-Security-Policy (CSP) header in your server config (Nginx/Apache/Cloudflare) to prevent XSS attacks.\n"
+            "2. Enable X-Frame-Options: DENY to prevent Clickjacking.\n"
+            "3. Enable Strict-Transport-Security (HSTS) to enforce HTTPS connections."
+        )
+    return (
         f"تقييم الأمان العام للموقع ({domain}): {tech_data['score']}/100.\n\n"
         f"الملاحظات المكتشفة:\n{findings_text}\n\n"
         "خطوات الإصلاح المقترحة:\n"
@@ -96,15 +116,18 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
         "2. تفعيل X-Frame-Options: DENY لمنع تضمين الموقع داخل إطارات خارجية (Clickjacking).\n"
         "3. تفعيل Strict-Transport-Security (HSTS) لإجبار المتصفحات على الاتصال المشفر HTTPS دائماً."
     )
+
+def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
+    fallback_text = get_fallback_report(domain, tech_data, lang)
     if not GEMINI_API_KEY:
-        return fallback_ar
+        return fallback_text
 
     prompt = (
-        f"أنت خبير أمن سيبراني في منصة PentraAI. حلل نتائج الفحص الأمني لموقع '{domain}':\n"
-        f"الدرجة: {tech_data['score']}/100.\n"
-        f"النتائج المكتشفة: {tech_data['raw_findings']}.\n"
-        f"اكتب التقرير بلغة '{lang}' (ar=العربية، fr=الفرنسية، en=الإنجليزية). "
-        "قسّم التقرير بوضوح إلى: 1) ملخص تنفيذي لمدير الشركة، 2) شرح خطورة كل ثغرة، 3) الكود البرمجي أو إعداد الخادم الجاهز لإصلاح كل ثغرة فوراً."
+        f"You are PentraAI, a senior cybersecurity auditor. Analyze these scan results for '{domain}':\n"
+        f"Score: {tech_data['score']}/100.\n"
+        f"Findings: {tech_data['raw_findings']}.\n"
+        f"CRITICAL: Write the ENTIRE report strictly in language '{lang}' (ar=Arabic, fr=French, en=English). "
+        "Structure into: 1) Executive Summary, 2) Risk Analysis per finding, 3) Ready-to-use server/code fix."
     )
     host = "generativelanguage." + "googleapis.com"
     for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
@@ -119,7 +142,7 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
                     return text
         except Exception:
             continue
-    return fallback_ar
+    return fallback_text
 
 @app.options("/{rest_of_path:path}")
 async def preflight_handler(rest_of_path: str):
