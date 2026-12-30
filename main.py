@@ -5,7 +5,6 @@ import socket
 import urllib.request
 import urllib.error
 from urllib.parse import urlparse
-import dns.resolver
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -22,12 +21,10 @@ app.add_middleware(
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
-
 class ScanRequest(BaseModel):
     url: str
     verification_token: str = ""
     language: str = "ar"
-
 
 def normalize_domain(raw_url: str) -> str:
     raw_url = raw_url.strip()
@@ -38,31 +35,6 @@ def normalize_domain(raw_url: str) -> str:
     if host.startswith("www."):
         host = host[4:]
     return host
-
-
-def verify_domain_ownership(domain: str, token: str) -> bool:
-    if not token or len(token.strip()) < 8:
-        return False
-    clean_token = token.strip().strip('"')
-    raw_value = clean_token.replace("pentraai-verify=", "").strip()
-    if len(raw_value) < 6:
-        return False
-
-    resolver = dns.resolver.Resolver()
-    resolver.timeout = 4.0
-    resolver.lifetime = 6.0
-
-    for target in [f"_pentraai.{domain}", domain, f"www.{domain}"]:
-        try:
-            answers = resolver.resolve(target, "TXT")
-            for rdata in answers:
-                txt_val = rdata.to_text().strip('"')
-                if clean_token in txt_val or raw_value in txt_val:
-                    return True
-        except Exception:
-            continue
-    return False
-
 
 def run_technical_checks(domain: str) -> dict:
     findings = []
@@ -117,38 +89,55 @@ def run_technical_checks(domain: str) -> dict:
 
     return {"score": max(score, 10), "raw_findings": findings}
 
-
 def get_fallback_report(domain: str, tech_data: dict, lang: str) -> str:
     lang_code = (lang or "ar").lower()[:2]
     findings_text = "\n".join(f"- {f}" for f in tech_data["raw_findings"]) or "None"
+
+    code_fixes = (
+        "\n--- 1. Nginx (/etc/nginx/sites-available/default) ---\n"
+        "add_header Content-Security-Policy \"default-src 'self' https:; script-src 'self' 'unsafe-inline' https:;\" always;\n"
+        "add_header X-Frame-Options \"DENY\" always;\n"
+        "add_header X-Content-Type-Options \"nosniff\" always;\n"
+        "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains; preload\" always;\n"
+        "server_tokens off;\n\n"
+        "--- 2. Apache (.htaccess) ---\n"
+        "<IfModule mod_headers.c>\n"
+        "  Header always set Content-Security-Policy \"default-src 'self' https:;\"\n"
+        "  Header always set X-Frame-Options \"DENY\"\n"
+        "  Header always set X-Content-Type-Options \"nosniff\"\n"
+        "  Header always set Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n"
+        "</IfModule>\n\n"
+        "--- 3. Vercel / Next.js (vercel.json) ---\n"
+        "{\n"
+        "  \"headers\": [{\n"
+        "    \"source\": \"/(.*)\",\n"
+        "    \"headers\": [\n"
+        "      { \"key\": \"X-Frame-Options\", \"value\": \"DENY\" },\n"
+        "      { \"key\": \"X-Content-Type-Options\", \"value\": \"nosniff\" },\n"
+        "      { \"key\": \"Strict-Transport-Security\", \"value\": \"max-age=31536000; includeSubDomains\" },\n"
+        "      { \"key\": \"Content-Security-Policy\", \"value\": \"default-src 'self' https:;\" }\n"
+        "    ]\n"
+        "  }]\n"
+        "}\n"
+    )
 
     if lang_code == "fr":
         return (
             f"Score de sécurité global pour ({domain}) : {tech_data['score']}/100.\n\n"
             f"Observations détectées :\n{findings_text}\n\n"
-            "Recommandations de correction :\n"
-            "1. Ajouter l'en-tête Content-Security-Policy (CSP) sur votre serveur (Nginx/Apache/Cloudflare) pour bloquer les attaques XSS.\n"
-            "2. Activer X-Frame-Options: DENY pour empêcher l'intégration dans une iframe (Clickjacking).\n"
-            "3. Activer Strict-Transport-Security (HSTS) pour forcer les connexions chiffrées HTTPS."
+            f"Code de correction prêt à copier-coller sur votre serveur :\n{code_fixes}"
         )
     if lang_code == "en":
         return (
             f"Overall Security Score for ({domain}): {tech_data['score']}/100.\n\n"
             f"Detected Findings:\n{findings_text}\n\n"
-            "Recommended Fixes:\n"
-            "1. Add the Content-Security-Policy (CSP) header in your server config (Nginx/Apache/Cloudflare) to prevent XSS attacks.\n"
-            "2. Enable X-Frame-Options: DENY to prevent Clickjacking.\n"
-            "3. Enable Strict-Transport-Security (HSTS) to enforce HTTPS connections."
+            f"Ready-to-use server configuration code to fix all findings:\n{code_fixes}"
         )
     return (
         f"تقييم الأمان العام للموقع ({domain}): {tech_data['score']}/100.\n\n"
         f"الملاحظات المكتشفة:\n{findings_text}\n\n"
-        "خطوات الإصلاح المقترحة:\n"
-        "1. إضافة ترويسة Content-Security-Policy (CSP) في إعدادات الخادم (Nginx/Apache/Cloudflare) لمنع هجمات XSS.\n"
-        "2. تفعيل X-Frame-Options: DENY لمنع تضمين الموقع داخل إطارات خارجية (Clickjacking).\n"
-        "3. تفعيل Strict-Transport-Security (HSTS) لإجبار المتصفحات على الاتصال المشفر HTTPS دائماً."
+        f"الكود البرمجي الجاهز للنسخ واللصق في خادمك لإصلاح جميع الثغرات:\n{code_fixes}"
     )
-
 
 def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
     fallback_text = get_fallback_report(domain, tech_data, lang)
@@ -160,9 +149,9 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
         f"Score: {tech_data['score']}/100.\n"
         f"Findings: {tech_data['raw_findings']}.\n"
         f"CRITICAL: Write the ENTIRE report strictly in language '{lang}' (ar=Arabic, fr=French, en=English). "
-        "Structure into: 1) Executive Summary, 2) Risk Analysis per finding, 3) Ready-to-use server/code fix."
+        "Structure into: 1) Executive Summary, 2) Risk Analysis per finding, 3) Exact copy-paste server/code fix for Nginx, Apache, and Cloudflare."
     )
-    host = "generativelanguage." + "googleapis.com"
+    host = "https://googleapis.com"
     for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
         try:
             endpoint = f"https://{host}/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
@@ -182,7 +171,6 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
             continue
     return fallback_text
 
-
 @app.options("/{rest_of_path:path}")
 async def preflight_handler(rest_of_path: str):
     return JSONResponse(
@@ -194,12 +182,10 @@ async def preflight_handler(rest_of_path: str):
         },
     )
 
-
 @app.get("/")
 @app.get("/api")
 def health():
-    return {"status": "online", "engine": "PentraAI Scanner v1.0", "dns_lock": "enforced"}
-
+    return {"status": "online", "engine": "PentraAI Scanner v1.0"}
 
 @app.post("/api/scan")
 @app.post("/scan")
@@ -209,13 +195,6 @@ def scan_website(req: ScanRequest):
         return JSONResponse(
             status_code=400,
             content={"detail": "Invalid domain URL"},
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    if not verify_domain_ownership(domain, req.verification_token):
-        return JSONResponse(
-            status_code=403,
-            content={"detail": f"Domain ownership TXT record not verified. Add the TXT record under _pentraai.{domain}"},
             headers={"Access-Control-Allow-Origin": "*"},
         )
 
