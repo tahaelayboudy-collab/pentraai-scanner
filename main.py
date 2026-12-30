@@ -151,7 +151,8 @@ def analyze_with_gemini(domain: str, tech_data: dict, lang: str) -> str:
         f"CRITICAL: Write the ENTIRE report strictly in language '{lang}' (ar=Arabic, fr=French, en=English). "
         "Structure into: 1) Executive Summary, 2) Risk Analysis per finding, 3) Exact copy-paste server/code fix for Nginx, Apache, and Cloudflare."
     )
-    host = "https://googleapis.com"
+        host = "generativelanguage." + "googleapis.com"
+
     for model_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
         try:
             endpoint = f"https://{host}/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
